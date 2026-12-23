@@ -70,22 +70,6 @@ export async function PUT(
         });
       }
 
-      // 2. Validate new quantities against restored stock (before deducting)
-      for (const detail of details) {
-        const available = await tx.stock.aggregate({
-          where: { productId: parseInt(String(detail.productId)), quantity: { gt: 0 } },
-          _sum: { quantity: true },
-        });
-        const availableQty = Number(available._sum.quantity ?? 0);
-        if (Number(detail.quantity) > availableQty) {
-          const product = await tx.productMaster.findUnique({
-            where: { id: parseInt(String(detail.productId)) },
-            select: { name: true },
-          });
-          throw new Error(`Insufficient stock for "${product?.name ?? "product"}". Available: ${availableQty}, Requested: ${detail.quantity}`);
-        }
-      }
-
       // 3. Delete existing details and stock records
       await tx.issueStockRecord.deleteMany({ where: { issueId } });
       await tx.issueDetail.deleteMany({ where: { issueId } });
@@ -130,6 +114,22 @@ export async function PUT(
             data: { issueId, stockId: stock.id, quantity: deduct.toString() },
           });
           remaining -= deduct;
+        }
+
+        // If stock was insufficient, create a negative stock record for the remainder
+        if (remaining > 0) {
+          const negativeStock = await tx.stock.create({
+            data: {
+              productId,
+              quantity: -remaining,
+              price: 0,
+              addedDate: new Date(date),
+              transactionId: 0,
+            },
+          });
+          await tx.issueStockRecord.create({
+            data: { issueId, stockId: negativeStock.id, quantity: remaining.toString() },
+          });
         }
 
         await tx.issueDetail.create({

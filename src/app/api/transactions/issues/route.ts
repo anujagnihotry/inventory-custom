@@ -45,25 +45,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // ── Negative stock validation ────────────────────────────────────────────
-    for (const detail of details) {
-      const available = await prisma.stock.aggregate({
-        where: { productId: parseInt(String(detail.productId)), quantity: { gt: 0 } },
-        _sum: { quantity: true },
-      });
-      const availableQty = Number(available._sum.quantity ?? 0);
-      if (Number(detail.quantity) > availableQty) {
-        const product = await prisma.productMaster.findUnique({
-          where: { id: parseInt(String(detail.productId)) },
-          select: { name: true },
-        });
-        return NextResponse.json(
-          { error: `Insufficient stock for "${product?.name ?? "product"}". Available: ${availableQty}, Requested: ${detail.quantity}` },
-          { status: 400 }
-        );
-      }
-    }
-
     const result = await prisma.$transaction(async (tx) => {
       // Create the issue with details
       const issue = await tx.issue.create({
@@ -138,6 +119,26 @@ export async function POST(request: NextRequest) {
           });
 
           remaining -= deductQty;
+        }
+
+        // If stock was insufficient, create a negative stock record for the remainder
+        if (remaining > 0) {
+          const negativeStock = await tx.stock.create({
+            data: {
+              productId: detail.productId,
+              quantity: -remaining,
+              price: 0,
+              addedDate: new Date(date),
+              transactionId: 0,
+            },
+          });
+          await tx.issueStockRecord.create({
+            data: {
+              issueId: issue.id,
+              stockId: negativeStock.id,
+              quantity: remaining,
+            },
+          });
         }
       }
 
